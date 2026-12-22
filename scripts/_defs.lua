@@ -38,7 +38,6 @@ local tools = require("scripts.tools")
 ---@field direction defines.direction
 ---@field force LuaForce
 ---@field type string
----@field filters InventoryFilter[]
 ---@field ext EntityExtension
 
 ---@alias EntityExtension BeltInfoExt | LoaderInfoExt | BeltUndergroundInfo | LinkedBeltInfoExt
@@ -46,8 +45,16 @@ local tools = require("scripts.tools")
 
 ---@class BeltBase
 ---@field apply any
----@field lines  ItemWithQualityCounts[][]
+---@field lines  {[integer]:BeltLineContent[]}
 ---@field unit_number integer
+
+---@class BeltLineContent
+---@field name string
+---@field count integer
+---@field quality string
+---@field spoil_percent number
+---@field health number
+---@field position number
 
 ---@class BeltInfoExt : BeltBase
 ---@field type string
@@ -58,6 +65,15 @@ local tools = require("scripts.tools")
 ---@field loader_type string
 ---@field position MapPosition
 ---@field name string
+---@field has_cb boolean
+---@field circuit_set_filters boolean
+---@field circuit_read_transfers boolean
+---@field circuit_enable_disable boolean
+---@field circuit_condition CircuitConditionDefinition
+---@field connect_to_logistic_network boolean
+---@field logistic_condition  CircuitConditionDefinition
+---@field loader_filter_mode string
+---@field loader_belt_stack_size_override integer
 
 ---@class LinkedBeltInfoExt : BeltBase
 ---@field linked_belt_type string
@@ -70,5 +86,3 @@ local tools = require("scripts.tools")
 ---@field  src_connector_id defines.wire_connector_id
 ---@field  target_entity  EntityReference
 ---@field  target_connector_id  defines.wire_connector_id
-
-

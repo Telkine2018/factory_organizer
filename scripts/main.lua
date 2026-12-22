@@ -50,6 +50,7 @@ local not_moveable_names = {
     ["fluid-depot"] = true,
     ["fuel-depot"] = true,
     ["supply-depot"] = true,
+    ["rocket-silo"] = true
 }
 
 local forbidden_names = {}
@@ -653,11 +654,15 @@ local tranport_belt_fields = {
 
 ---@param info Teleporter
 ---@param ext EntityExtension
-local function transport_belt_apply(info, ext)
+---@param fields string[]
+local function generic_belt_apply(info, ext, fields)
     local belt = info.entity_map[ext.unit_number]
+    if not belt then return end
 
-    local cb = belt.get_or_create_control_behavior()
-    for _, name in ipairs(tranport_belt_fields) do cb[name] = ext[name] end
+    if ext.has_cb then
+        local cb = belt.get_or_create_control_behavior()
+        for _, name in ipairs(fields) do cb[name] = ext[name] end
+    end
 
     if ext.circuit_connection_definitions then
         for _, connection in pairs(ext.circuit_connection_definitions) do
@@ -665,11 +670,20 @@ local function transport_belt_apply(info, ext)
             if type(target_entity) == "number" then
                 target_entity = info.entity_map[tonumber(target_entity)]
             end
-            local connector1 = belt.get_wire_connector(connection.src_connector_id, true)
-            local connector2 = target_entity.get_wire_connector(connection.target_connector_id, true);
-            connector1.connect_to(connector2, true)
+            if target_entity then
+                local connector1 = belt.get_wire_connector(connection.src_connector_id, true)
+                local connector2 = target_entity.get_wire_connector(connection.target_connector_id, true);
+                connector1.connect_to(connector2, true)
+            end
         end
     end
+end
+
+
+---@param info Teleporter
+---@param ext EntityExtension
+local function transport_belt_apply(info, ext)
+    generic_belt_apply(info, ext, tranport_belt_fields)
 end
 
 local splitter_fields = {
@@ -680,6 +694,7 @@ local splitter_fields = {
 ---@param ext EntityExtension
 local function splitter_apply(info, ext)
     local belt = info.entity_map[ext.unit_number]
+    if not belt then return end
 
     for _, name in ipairs(splitter_fields) do belt[name] = ext[name] end
 end
@@ -687,29 +702,41 @@ end
 ---@param info Teleporter
 ---@param ext BeltUndergroundInfo
 local function underground_belt_apply(info, ext)
-    local belt = info.entity_map[ext.unit_number]
 end
 
+local transport_loader_fields = {
+    "circuit_set_filters",
+    "circuit_read_transfers",
+    "circuit_enable_disable",
+    "circuit_condition",
+    "connect_to_logistic_network",
+    "logistic_condition"
+}
 
 ---@param info Teleporter
 ---@param ext LoaderInfoExt
 local function loader_apply(info, ext)
     local belt = info.entity_map[ext.unit_number]
+    if not belt then return end
 
     belt.loader_type = ext.loader_type
-    --[[
-    if ext.loader_type == "output" then
-        belt.direction = tools.get_opposite_direction(belt.direction)
-    end
-    ]]
-
     for i = 1, belt.filter_slot_count do belt.set_filter(i, ext.filters[i]) end
+
+    generic_belt_apply(info, ext, transport_loader_fields)
+
+    if ext.loader_filter_mode then
+        belt.loader_filter_mode = ext.loader_filter_mode
+    end
+    if ext.loader_belt_stack_size_override then
+        belt.loader_belt_stack_size_override = ext.loader_belt_stack_size_override
+    end
 end
 
 ---@param info Teleporter
 ---@param ext LinkedBeltInfoExt
 local function linke_belt_apply(info, ext)
     local belt = info.entity_map[ext.unit_number]
+    if not belt then return end
 
     if belt.linked_belt_neighbour then return end
     belt.linked_belt_type = ext.linked_belt_type
@@ -728,7 +755,35 @@ local function linke_belt_apply(info, ext)
     belt.connect_linked_belts(linked_belt_neighbour)
 end
 
+---@param belt LuaEntity
+---@param ext EntityExtension
 ---@param info Teleporter
+local function save_wire_connectors(belt, ext, info)
+    local connectors = belt.get_wire_connectors(false)
+    if connectors and #connectors > 0 then
+        ext.circuit_connection_definitions = {}
+        for _, connector in pairs(connectors) do
+            for _, connection in pairs(connector.connections) do
+                ---@type EntityReference
+                local target_entity = connection.target.owner
+
+                if info.entity_map[target_entity.unit_number] then
+                    target_entity = target_entity.unit_number
+                end
+                if target_entity then
+                    table.insert(ext.circuit_connection_definitions, {
+                        src_connector_id = connector.wire_connector_id,
+                        target_entity = target_entity,
+                        target_connector_id = connection.target.wire_connector_id
+                    })
+                end
+            end
+        end
+    end
+end
+
+---@param info Teleporter
+---@return BeltInfo[]
 function Teleporter.destroy_belts(info, dx, dy)
     local belt_infos = {}
     local rotation_offset = 2 * info.rotation
@@ -756,30 +811,12 @@ function Teleporter.destroy_belts(info, dx, dy)
             if type == "transport-belt" then
                 local cb = belt.get_control_behavior() --[[@as LuaTransportBeltControlBehavior]]
                 if cb then
+                    ext.has_cb = true
                     ext.apply = transport_belt_apply
                     for _, name in ipairs(tranport_belt_fields) do
                         ext[name] = cb[name]
                     end
-                    local connectors = belt.get_wire_connectors(false)
-
-                    if connectors and #connectors > 0 then
-                        ext.circuit_connection_definitions = {}
-                        for _, connector in pairs(connectors) do
-                            for _, connection in pairs(connector.connections) do
-                                ---@type EntityReference
-                                local target_entity = connection.target.owner
-
-                                if info.entity_map[target_entity.unit_number] then
-                                    target_entity = target_entity.unit_number
-                                end
-                                table.insert(ext.circuit_connection_definitions, {
-                                    src_connector_id = connector.wire_connector_id,
-                                    target_entity = target_entity,
-                                    target_connector_id = connection.target.wire_connector_id
-                                })
-                            end
-                        end
-                    end
+                    save_wire_connectors(belt, ext, info)
                 end
             elseif type == "splitter" then
                 for _, name in ipairs(splitter_fields) do
@@ -796,6 +833,18 @@ function Teleporter.destroy_belts(info, dx, dy)
                 ext.position = belt.position
                 ext.name = belt.name
                 ext.apply = loader_apply
+                save_wire_connectors(belt, ext, info)
+                local cb = belt.get_control_behavior() --[[@as LuaLoaderControlBehavior]]
+                if cb then
+                    ext.has_cb = true
+                    for _, name in ipairs(transport_loader_fields) do
+                        ext[name] = cb[name]
+                    end
+                end
+                if belt.prototype.loader_adjustable_belt_stack_size then
+                    ext.loader_belt_stack_size_override = belt.loader_belt_stack_size_override
+                end
+                ext.loader_filter_mode = belt.loader_filter_mode
             elseif type == "underground-belt" then
                 belt_info.type = belt.belt_to_ground_type
                 ext.apply = underground_belt_apply
@@ -815,7 +864,7 @@ function Teleporter.destroy_belts(info, dx, dy)
                 end
                 ext.apply = linke_belt_apply
             end
-            ---@type ItemWithQualityCounts[][]
+            ---@type ItemWithQualityCount[][]
             local lines
             for line_index = 1, belt.get_max_transport_line_index() do
                 local transport_line = belt.get_transport_line(line_index)
@@ -835,7 +884,8 @@ function Teleporter.destroy_belts(info, dx, dy)
                                 count = stack.count,
                                 quality = stack.quality,
                                 spoil_percent = stack.spoil_percent,
-                                health = stack.health
+                                health = stack.health,
+                                position = detailedItem.position
                             })
                         end
                     end
@@ -845,7 +895,6 @@ function Teleporter.destroy_belts(info, dx, dy)
     end
 
     for _, belt in pairs(info.belts) do belt.destroy() end
-
     return belt_infos
 end
 
@@ -885,85 +934,93 @@ function Teleporter.teleport(info, dx, dy)
 
     if next(preteleport_methods_by_name) then
         for _, entity in pairs(entities) do
-            local call = preteleport_methods_by_name[entity.name]
-            if call then
-                remote.call(call.interface, call.method, entity)
+            if entity.valid then
+                local call = preteleport_methods_by_name[entity.name]
+                if call then
+                    remote.call(call.interface, call.method, entity)
+                end
             end
         end
     end
 
+    local event_entities = {}
     for _, entity in pairs(entities) do
-        local position = entity.position
-        if rotation_offset ~= 0 then
-            position = Teleporter.rotate_point(info, position)
-        end
-        local x = position.x + dx
-        local y = position.y + dy
+        if entity.valid then
+            local position = entity.position
+            if rotation_offset ~= 0 then
+                position = Teleporter.rotate_point(info, position)
+            end
+            local x = position.x + dx
+            local y = position.y + dy
 
-        local proto = entity.prototype
-        local old_direction = entity.direction
-        local direction = (old_direction + rotation_offset) % 16
+            local proto = entity.prototype
+            local old_direction = entity.direction
+            local direction = (old_direction + rotation_offset) % 16
 
-        if not proto.flags["placeable-off-grid"] then
-            if direction == 4 or direction == 12 then
-                if proto.tile_height % 2 == 0 then
-                    x = math.floor(x)
+            if not proto.flags["placeable-off-grid"] then
+                if direction == 4 or direction == 12 then
+                    if proto.tile_height % 2 == 0 then
+                        x = math.floor(x)
+                    else
+                        x = math.floor(x) + 0.5
+                    end
+                    if proto.tile_width % 2 == 0 then
+                        y = math.floor(y)
+                    else
+                        y = math.floor(y) + 0.5
+                    end
                 else
-                    x = math.floor(x) + 0.5
-                end
-                if proto.tile_width % 2 == 0 then
-                    y = math.floor(y)
-                else
-                    y = math.floor(y) + 0.5
-                end
-            else
-                if proto.tile_width % 2 == 0 then
-                    x = math.floor(x)
-                else
-                    x = math.floor(x) + 0.5
-                end
-                if proto.tile_height % 2 == 0 then
-                    y = math.floor(y)
-                else
-                    y = math.floor(y) + 0.5
+                    if proto.tile_width % 2 == 0 then
+                        x = math.floor(x)
+                    else
+                        x = math.floor(x) + 0.5
+                    end
+                    if proto.tile_height % 2 == 0 then
+                        y = math.floor(y)
+                    else
+                        y = math.floor(y) + 0.5
+                    end
                 end
             end
-        end
 
-        if rotation_offset ~= 0 then entity.direction = direction end
-        entity.teleport({ x, y }, nil, true)
+            if rotation_offset ~= 0 then entity.direction = direction end
+            entity.teleport({ x, y }, nil, true)
+            table.insert(event_entities, entity)
 
-        local call = teleport_methods_by_name[entity.name]
-        if call then
-            remote.call(call.interface, call.method, {
-                entity = entity,
-                old_pos = position,
-                old_direction = old_direction
-            })
-        end
-
-        local calls = teleport_methods_by_type[entity.type]
-        if calls then
-            for _, call in pairs(calls) do
+            local call = teleport_methods_by_name[entity.name]
+            if call then
                 remote.call(call.interface, call.method, {
                     entity = entity,
                     old_pos = position,
                     old_direction = old_direction
                 })
             end
+
+            local calls = teleport_methods_by_type[entity.type]
+            if calls then
+                for _, call in pairs(calls) do
+                    remote.call(call.interface, call.method, {
+                        entity = entity,
+                        old_pos = position,
+                        old_direction = old_direction
+                    })
+                end
+            end
         end
     end
 
     for _, rail_info in pairs(rail_infos) do
-        info.surface.create_entity(rail_info)
+        local e = info.surface.create_entity(rail_info)
+        table.insert(event_entities, e)
     end
 
     for _, belt_info in pairs(belt_infos) do
         local ext = belt_info.ext
         belt_info.ext = nil
-        local entity = info.surface.create_entity(belt_info)
+        local entity = info.surface.create_entity(belt_info --[[@as LuaSurface.create_entity_param ]])
         info.entity_map[ext.unit_number] = entity
         belt_info.ext = ext
+        table.insert(event_entities, entity)
     end
 
     for _, belt_info in pairs(belt_infos) do
@@ -981,21 +1038,25 @@ function Teleporter.teleport(info, dx, dy)
         local ext = belt_info.ext
         if ext.lines then
             local belt = info.entity_map[ext.unit_number]
-            for line_index, contents in pairs(ext.lines) do
-                local transport_line = belt.get_transport_line(line_index)
-                local pos = 0
-                for _, item in pairs(contents) do
-                    local stack = item
-                    for i = 1, item.count do
-                        if not transport_line.insert_at(pos, stack) then
-                            --tools.set_tracing(true)
-                            --debug("Failed")
-                        end
-                        pos = pos + 0.25
+            if belt then
+                for line_index, contents in pairs(ext.lines) do
+                    local transport_line = belt.get_transport_line(line_index)
+                    local pos = 0
+                    for _, item in pairs(contents) do
+                        local stack = item --[[@as ItemStackDefinition]]
+                        local pos = item.position
+                        local count = item.count
+                        item.position = nil
+                        transport_line.insert_at(pos, stack, count)
                     end
                 end
             end
         end
+    end
+
+    if table_size(event_entities) > 0 then
+        local data = { entities = event_entities }
+        script.raise_event("on_factory_organizer_move", data)
     end
 end
 
@@ -1092,20 +1153,28 @@ function Teleporter.check_collision(info, dx, dy)
                     { bb.left_top.x + dx,     bb.left_top.y + dy },
                     { bb.right_bottom.x + dx, bb.right_bottom.y + dy }
                 }
+                local collision_mask = entity.prototype.collision_mask
                 local collidings = surface.find_entities_filtered { area = bb }
                 for _, colliding in pairs(collidings) do
                     if not collision_unrestricted_types[colliding.type] then
                         if colliding.unit_number and
                             not info.entity_map[colliding.unit_number] then
-                            failed = true
-                            rendering.draw_circle {
-                                surface = surface,
-                                color = { 1, 0, 0 },
-                                target = colliding.position,
-                                radius = 0.2,
-                                time_to_live = 120,
-                                filled = true
-                            }
+                            local cmask = colliding.prototype.collision_mask
+                            for layer, value in pairs(collision_mask.layers) do
+                                if value and cmask.layers[layer] then
+                                    failed = true
+                                    rendering.draw_circle {
+                                        surface = surface,
+                                        color = { 1, 0, 0 },
+                                        target = colliding.position,
+                                        radius = 0.2,
+                                        time_to_live = 120,
+                                        filled = true
+                                    }
+                                    game.print(colliding.prototype.localised_name)
+                                    break
+                                end
+                            end
                         end
                     end
                 end
