@@ -1,4 +1,10 @@
 ---------------------------------------------------------------------------------------------------
+Version: 2.1.2
+Date: 28. 12. 2026.
+  Bugfixes:
+    - Check if target position is allowed (e.g. prevent moving onto space void) and emit an error message
+    - Preserve recipe, inventories, progress, mirroring, and wire connections when rotating recreated entities (such as space crushers)
+---------------------------------------------------------------------------------------------------
 Version: 2.1.1
 Date: 28. 12. 2026.
   Features:

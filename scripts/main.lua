@@ -1094,7 +1094,30 @@ function Teleporter.teleport(info, dx, dy)
                     if entity.direction ~= entry.direction and entity.direction == entry.old_direction then
                         local fluids
                         local burner_info
+                        local recipe_name
+                        local recipe_quality_name
+                        local mirroring
+                        local crafting_progress
+                        local bonus_progress
+                        local inventories
+                        local wire_connections
+
+                        local ok_recipe, recipe, recipe_quality = pcall(function() return entity.get_recipe() end)
+                        if ok_recipe and recipe then
+                            recipe_name = recipe.name
+                            recipe_quality_name = recipe_quality and recipe_quality.name or nil
+                        end
+                        local ok_mirror, is_mirrored = pcall(function() return entity.mirroring end)
+                        if ok_mirror then
+                            mirroring = is_mirrored
+                        end
+
                         if entity.type ~= "entity-ghost" then
+                            local ok_cp, cp = pcall(function() return entity.crafting_progress end)
+                            if ok_cp then crafting_progress = cp end
+                            local ok_bp, bp = pcall(function() return entity.bonus_progress end)
+                            if ok_bp then bonus_progress = bp end
+
                             local ok_fb, fb = pcall(function() return entity.fluidbox end)
                             if ok_fb and fb and #fb > 0 then
                                 fluids = {}
@@ -1102,6 +1125,7 @@ function Teleporter.teleport(info, dx, dy)
                                     fluids[i] = fb[i]
                                 end
                             end
+                            local burner_inv_index
                             local ok_burner, burner = pcall(function() return entity.burner end)
                             if ok_burner and burner then
                                 burner_info = {
@@ -1112,6 +1136,7 @@ function Teleporter.teleport(info, dx, dy)
                                 }
                                 local inv = burner.inventory
                                 if inv then
+                                    burner_inv_index = inv.index
                                     for i = 1, #inv do
                                         local stack = inv[i]
                                         if stack and stack.valid_for_read then
@@ -1126,7 +1151,55 @@ function Teleporter.teleport(info, dx, dy)
                                     end
                                 end
                             end
+
+                            local max_inv = entity.get_max_inventory_index()
+                            if max_inv then
+                                for idx = 1, max_inv do
+                                    if idx ~= burner_inv_index then
+                                        local inv = entity.get_inventory(idx)
+                                        if inv and #inv > 0 then
+                                            local stacks = {}
+                                            for i = 1, #inv do
+                                                local stack = inv[i]
+                                                if stack and stack.valid_for_read then
+                                                    table.insert(stacks, {
+                                                        name = stack.name,
+                                                        count = stack.count,
+                                                        quality = stack.quality,
+                                                        health = stack.health,
+                                                        spoil_percent = stack.spoil_percent
+                                                    })
+                                                end
+                                            end
+                                            if #stacks > 0 then
+                                                inventories = inventories or {}
+                                                inventories[idx] = stacks
+                                            end
+                                        end
+                                    end
+                                end
+                            end
                         end
+
+                        local ok_conn, connectors = pcall(function() return entity.get_wire_connectors(false) end)
+                        if ok_conn and connectors then
+                            for _, connector in pairs(connectors) do
+                                for _, connection in pairs(connector.connections) do
+                                    local target_entity = connection.target.owner
+                                    if target_entity and target_entity.valid then
+                                        wire_connections = wire_connections or {}
+                                        local target_ref = (target_entity.unit_number and info.entity_map[target_entity.unit_number])
+                                            and target_entity.unit_number or target_entity
+                                        table.insert(wire_connections, {
+                                            src_connector_id = connector.wire_connector_id,
+                                            target_entity = target_ref,
+                                            target_connector_id = connection.target.wire_connector_id
+                                        })
+                                    end
+                                end
+                            end
+                        end
+
                         local create_param = {
                             name = entity.name,
                             position = entry.target_pos,
@@ -1145,7 +1218,14 @@ function Teleporter.teleport(info, dx, dy)
                             create_param = create_param,
                             health = entity.type ~= "entity-ghost" and entity.health or nil,
                             fluids = fluids,
-                            burner = burner_info
+                            burner = burner_info,
+                            recipe = recipe_name,
+                            recipe_quality = recipe_quality_name,
+                            mirroring = mirroring,
+                            crafting_progress = crafting_progress,
+                            bonus_progress = bonus_progress,
+                            inventories = inventories,
+                            wire_connections = wire_connections
                         })
                     end
                 end
@@ -1185,13 +1265,36 @@ function Teleporter.teleport(info, dx, dy)
             for _, item in pairs(to_recreate) do
                 local new_entity = info.surface.create_entity(item.create_param)
                 if new_entity then
+                    item.new_entity = new_entity
+                    if item.recipe then
+                        pcall(function() new_entity.set_recipe(item.recipe, item.recipe_quality) end)
+                    end
+                    if item.mirroring ~= nil then
+                        pcall(function() new_entity.mirroring = item.mirroring end)
+                    end
                     if item.health then
                         new_entity.health = item.health
+                    end
+                    if item.crafting_progress then
+                        pcall(function() new_entity.crafting_progress = item.crafting_progress end)
+                    end
+                    if item.bonus_progress then
+                        pcall(function() new_entity.bonus_progress = item.bonus_progress end)
                     end
                     if item.fluids then
                         for i, fluid in pairs(item.fluids) do
                             if fluid then
                                 new_entity.fluidbox[i] = fluid
+                            end
+                        end
+                    end
+                    if item.inventories then
+                        for idx, stacks in pairs(item.inventories) do
+                            local inv = new_entity.get_inventory(idx)
+                            if inv then
+                                for _, stack in pairs(stacks) do
+                                    inv.insert(stack)
+                                end
                             end
                         end
                     end
@@ -1214,6 +1317,24 @@ function Teleporter.teleport(info, dx, dy)
                     if item.entities_idx then entities[item.entities_idx] = new_entity end
                     if item.event_idx then event_entities[item.event_idx] = new_entity end
                     if item.info_idx then info.entities[item.info_idx] = new_entity end
+                end
+            end
+
+            for _, item in pairs(to_recreate) do
+                if item.new_entity and item.wire_connections then
+                    for _, conn in pairs(item.wire_connections) do
+                        local target_entity = conn.target_entity
+                        if type(target_entity) == "number" then
+                            target_entity = info.entity_map[target_entity]
+                        end
+                        if target_entity and target_entity.valid then
+                            local c1 = item.new_entity.get_wire_connector(conn.src_connector_id, true)
+                            local c2 = target_entity.get_wire_connector(conn.target_connector_id, true)
+                            if c1 and c2 then
+                                c1.connect_to(c2, true)
+                            end
+                        end
+                    end
                 end
             end
         end
@@ -1340,9 +1461,14 @@ end
 ---@param info Teleporter
 ---@param dx integer
 ---@param dy integer
+---@return boolean failed
+---@return boolean invalid_position
 function Teleporter.check_collision(info, dx, dy)
     local surface = info.surface
     local failed = false
+    local invalid_position = false
+    local reported_tiles = {}
+
     for _, entity in pairs(info.entities) do
         if entity.valid then
             local position = entity.position
@@ -1369,34 +1495,91 @@ function Teleporter.check_collision(info, dx, dy)
                     { bb.right_bottom.x + dx, bb.right_bottom.y + dy }
                 }
                 local collision_mask = get_entity_prototype(entity).collision_mask
+                local layers = collision_mask and collision_mask.layers or {}
                 local collidings = surface.find_entities_filtered { area = bb }
+                local entity_failed = false
+                local has_moved_colliding = false
+
                 for _, colliding in pairs(collidings) do
                     if not collision_unrestricted_types[colliding.type] then
-                        if colliding.unit_number and
-                            not info.entity_map[colliding.unit_number] then
-                            local cmask = get_entity_prototype(colliding).collision_mask
-                            for layer, value in pairs(collision_mask.layers) do
+                        local cmask = get_entity_prototype(colliding).collision_mask
+                        local collides = false
+                        if cmask and cmask.layers then
+                            for layer, value in pairs(layers) do
                                 if value and cmask.layers[layer] then
-                                    failed = true
-                                    rendering.draw_circle {
-                                        surface = surface,
-                                        color = { 1, 0, 0 },
-                                        target = colliding.position,
-                                        radius = 0.2,
-                                        time_to_live = 120,
-                                        filled = true
-                                    }
-                                    game.print(get_entity_prototype(colliding).localised_name)
+                                    collides = true
                                     break
                                 end
                             end
                         end
+                        if collides then
+                            if colliding.unit_number and info.entity_map[colliding.unit_number] then
+                                has_moved_colliding = true
+                            else
+                                failed = true
+                                entity_failed = true
+                                rendering.draw_circle {
+                                    surface = surface,
+                                    color = { 1, 0, 0 },
+                                    target = colliding.position,
+                                    radius = 0.2,
+                                    time_to_live = 120,
+                                    filled = true
+                                }
+                                game.print(get_entity_prototype(colliding).localised_name)
+                            end
+                        end
                     end
+                end
+
+                local tile_failed = false
+                local tiles = surface.find_tiles_filtered { area = bb }
+                for _, tile in pairs(tiles) do
+                    local tmask = tile.prototype.collision_mask
+                    if tmask and tmask.layers then
+                        local collides = false
+                        for layer, value in pairs(layers) do
+                            if value and tmask.layers[layer] then
+                                collides = true
+                                break
+                            end
+                        end
+                        if collides then
+                            failed = true
+                            invalid_position = true
+                            tile_failed = true
+                            rendering.draw_circle {
+                                surface = surface,
+                                color = { 1, 0, 0 },
+                                target = { tile.position.x + 0.5, tile.position.y + 0.5 },
+                                radius = 0.2,
+                                time_to_live = 120,
+                                filled = true
+                            }
+                            if not reported_tiles[tile.name] then
+                                reported_tiles[tile.name] = true
+                                game.print(tile.prototype.localised_name)
+                            end
+                        end
+                    end
+                end
+
+                if not entity_failed and not tile_failed and not has_moved_colliding then
+                    failed = true
+                    invalid_position = true
+                    rendering.draw_circle {
+                        surface = surface,
+                        color = { 1, 0, 0 },
+                        target = position,
+                        radius = 0.2,
+                        time_to_live = 120,
+                        filled = true
+                    }
                 end
             end
         end
     end
-    return failed
+    return failed, invalid_position
 end
 
 ---@param e EventData.CustomInputEvent
@@ -1415,8 +1598,13 @@ local function on_teleport(e)
         dy = 2 * math.floor(dy / 2)
     end
 
-    if Teleporter.check_collision(info, dx, dy) then
-        player.print({ prefix .. "-message.collision" }, { 1, 0, 0 })
+    local failed, invalid_position = Teleporter.check_collision(info, dx, dy)
+    if failed then
+        if invalid_position then
+            player.print({ prefix .. "-message.invalid_destination" }, { 1, 0, 0 })
+        else
+            player.print({ prefix .. "-message.collision" }, { 1, 0, 0 })
+        end
         return
     end
 
