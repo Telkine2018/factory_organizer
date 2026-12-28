@@ -282,7 +282,7 @@ function Teleporter.add_entities(info, entities)
     local has_rails = info.has_rails or false
     local entity_map = info.entity_map or {}
     local belts = info.belts or {}
-    local rotatable = true
+    local rotatable = not info.tile_map
 
     local others = {}
 
@@ -331,7 +331,9 @@ function Teleporter.add_entities(info, entities)
                     elseif belt_types[effective_type] then
                         table.insert(belts, entity)
                     else
-                        if not entity.rotatable then
+                        local proto = get_entity_prototype(entity)
+                        if (entity.supports_direction and not entity.rotatable) or
+                            (not entity.supports_direction and proto.tile_width ~= proto.tile_height) then
                             rotatable = false
                         end
                     end
@@ -407,12 +409,12 @@ function Teleporter.rotate_box(info, selection_box)
     right_bottom = Teleporter.rotate_point(info, right_bottom)
 
     local left_top1 = {
-        math.min(left_top.x, right_bottom.x),
-        math.min(left_top.y, right_bottom.y)
+        x = math.min(left_top.x, right_bottom.x),
+        y = math.min(left_top.y, right_bottom.y)
     }
     local right_bottom1 = {
-        math.max(left_top.x, right_bottom.x),
-        math.max(left_top.y, right_bottom.y)
+        x = math.max(left_top.x, right_bottom.x),
+        y = math.max(left_top.y, right_bottom.y)
     }
 
     return { left_top = left_top1, right_bottom = right_bottom1 }
@@ -445,6 +447,8 @@ function Teleporter.compute_center(info)
     if info.has_rails then
         x = 2 * math.floor(x / 2)
         y = 2 * math.floor(y / 2)
+    elseif (x + y) % 1 ~= 0 then
+        x = x - 0.5
     end
     return { x = x, y = y }
 end
@@ -604,6 +608,11 @@ function Teleporter.create_frame(player)
         type = "button",
         name = prefix .. "-bteleport",
         caption = { prefix .. ".bteleport" }
+    }
+    bflow.add {
+        type = "button",
+        name = prefix .. "-brotate",
+        caption = { prefix .. ".brotate" }
     }
     bflow.add {
         type = "button",
@@ -817,7 +826,7 @@ end
 ---@return BeltInfo[]
 function Teleporter.destroy_belts(info, dx, dy)
     local belt_infos = {}
-    local rotation_offset = 2 * info.rotation
+    local rotation_offset = 4 * info.rotation
     for _, belt in pairs(info.belts) do
         if belt.valid then
             local is_ghost = belt.type == "entity-ghost"
@@ -946,7 +955,7 @@ function Teleporter.teleport(info, dx, dy)
 
     local compare = Teleporter.get_compare_func(dx, dy)
 
-    local rotation_offset = 2 * info.rotation
+    local rotation_offset = 4 * info.rotation
     local rail_infos = {}
     for _, rail in pairs(info.rails) do
         local position = rail.position
@@ -1190,13 +1199,16 @@ function Teleporter.check_collision(info, dx, dy)
                 name = entity.name,
                 force = entity.force,
                 position = position,
-                direction = (entity.direction + 2 * info.rotation) % 16
+                direction = (entity.direction + 4 * info.rotation) % 16
             }
             if entity.type == "entity-ghost" then
                 can_place_param.inner_name = entity.ghost_name
             end
             if not surface.can_place_entity(can_place_param) then
                 local bb = entity.bounding_box
+                if info.rotation ~= 0 then
+                    bb = Teleporter.rotate_box(info, bb)
+                end
                 bb = {
                     { bb.left_top.x + dx,     bb.left_top.y + dy },
                     { bb.right_bottom.x + dx, bb.right_bottom.y + dy }
@@ -1242,7 +1254,7 @@ local function on_teleport(e)
     local position = player.position
     local dx = math.floor(position.x - info.start_pos.x) + info.move_x
     local dy = math.floor(position.y - info.start_pos.y) + info.move_y
-    if dx == 0 and dy == 0 then return end
+    if dx == 0 and dy == 0 and info.rotation == 0 then return end
     if info.has_rails then
         dx = 2 * math.floor(dx / 2)
         dy = 2 * math.floor(dy / 2)
@@ -1266,6 +1278,12 @@ local function on_end_teleport(e) Teleporter.end_teleport(e.player_index) end
 script.on_event(prefix .. "-start_teleport", start_teleport)
 script.on_event(prefix .. "-escape", on_end_teleport)
 tools.on_gui_click(prefix .. "-bteleport", on_teleport)
+tools.on_gui_click(prefix .. "-brotate", function(e)
+    local player = game.players[e.player_index]
+    local info = tools.get_vars(player).info --[[@as Teleporter]]
+    if not info then return end
+    Teleporter.rotate(info, player)
+end)
 tools.on_gui_click(prefix .. "-bcancel", on_end_teleport)
 tools.on_event(defines.events.on_player_changed_surface, on_end_teleport)
 
@@ -1450,6 +1468,43 @@ script.on_event(prefix .. "-enter", --- @param e EventData.CustomInputEvent
         end
 
         on_teleport(e)
+    end)
+
+---@param info Teleporter
+---@param player LuaPlayer
+function Teleporter.rotate(info, player)
+    if not info.rotatable then
+        player.print({ prefix .. "-message.cannot_rotate" }, { 1, 0, 0 })
+        return
+    end
+    info.rotation = (info.rotation + 1) % 4
+    info.matrix = rotation_matrix[info.rotation + 1]
+    local frame = player.gui.left[frame_name]
+    if frame then
+        local brotate = frame.children[1].children[1][prefix .. "-brotate"]
+        if brotate then
+            brotate.caption = { "", { prefix .. ".brotate" }, " (" .. (info.rotation * 90) .. "°)" }
+        end
+    end
+    Teleporter.clear_display_entities(info)
+    info.previous_dx = 0
+    info.previous_dy = 0
+    Teleporter.display_entities(info)
+    Teleporter.update_position(info, player)
+end
+
+script.on_event(prefix .. "-rotate", --- @param e EventData.CustomInputEvent
+    function(e)
+        local player = game.players[e.player_index]
+
+        --- @type Teleporter?
+        local info = tools.get_vars(player).info
+        if not info then
+            info = Teleporter.create_from_selected(player)
+            if not info then return end
+        end
+
+        Teleporter.rotate(info, player)
     end)
 
 

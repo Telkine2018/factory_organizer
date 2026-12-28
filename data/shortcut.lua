@@ -86,6 +86,11 @@ data:extend {
     type = "custom-input",
     name = prefix .. "-enter",
     key_sequence = "CONTROL + ENTER"
+  },
+  {
+    type = "custom-input",
+    name = prefix .. "-rotate",
+    key_sequence = "CONTROL + R"
   }
 }
 

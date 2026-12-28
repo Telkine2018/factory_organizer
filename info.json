@@ -1,6 +1,6 @@
 {
   "name": "factory_organizer",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "title": "Factory Organizer",
   "author": "Telkine2018",
   "contact": "",
@@ -8,7 +8,7 @@
   "description": "Help to organize a base. Can move  a part of your base to another location. Similar to Picker Dollies but can move several entities at the same time",
   "factorio_version": "2.1",
   "dependencies": [
-		"base >= 2.1.0" ,
-		"flib >= 0.8.2"
-	]
+    "base >= 2.1.0",
+    "flib >= 0.8.2"
+  ]
 }
