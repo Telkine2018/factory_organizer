@@ -26,6 +26,7 @@ local tools = require("scripts.tools")
 ---@field entities LuaEntity[]
 ---@field entity_map table<integer, LuaEntity>
 ---@field rails LuaEntity[]
+---@field has_rails boolean?
 ---@field belts LuaEntity[]
 ---@field rotatable boolean
 ---@field rotation integer @ 0:none, 1:90 deg, 2: 180 deg, 3: 270 deg

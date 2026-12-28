@@ -38,8 +38,7 @@ local forbidden_types = {
     ["locomotive"] = true,
     ["cargo-wagon"] = true,
     ["artillery-wagon"] = true,
-    ["fluid-wagon"] = true,
-    ["entity-ghost"] = true
+    ["fluid-wagon"] = true
 }
 
 ---@type table<string, boolean>
@@ -228,9 +227,36 @@ function Teleporter.collect_entities(info)
 end
 
 ---@param entity LuaEntity
+---@return string
+local function get_entity_type(entity)
+    if entity.type == "entity-ghost" then
+        return entity.ghost_type
+    end
+    return entity.type
+end
+
+---@param entity LuaEntity
+---@return string
+local function get_entity_name(entity)
+    if entity.type == "entity-ghost" then
+        return entity.ghost_name
+    end
+    return entity.name
+end
+
+---@param entity LuaEntity
+---@return LuaEntityPrototype
+local function get_entity_prototype(entity)
+    if entity.type == "entity-ghost" then
+        return entity.ghost_prototype
+    end
+    return entity.prototype
+end
+
+---@param entity LuaEntity
 ---@return boolean
 function Teleporter.is_forbidden(entity)
-    return forbidden_types[entity.type] or forbidden_names[entity.name]
+    return forbidden_types[get_entity_type(entity)] or forbidden_names[get_entity_name(entity)]
 end
 
 local is_forbidden = Teleporter.is_forbidden
@@ -238,8 +264,8 @@ local is_forbidden = Teleporter.is_forbidden
 ---@param entity LuaEntity
 ---@return boolean
 function Teleporter.is_allowed(entity)
-    if not ignored_types[entity.type] and entity.unit_number and
-        not not_moveable_names[entity.name] then
+    if not ignored_types[get_entity_type(entity)] and entity.unit_number and
+        not not_moveable_names[get_entity_name(entity)] then
         return true
     end
     return false
@@ -253,6 +279,7 @@ local is_allowed = Teleporter.is_allowed
 function Teleporter.add_entities(info, entities)
     local entities_table = info.entities or {}
     local rails = info.rails or {}
+    local has_rails = info.has_rails or false
     local entity_map = info.entity_map or {}
     local belts = info.belts or {}
     local rotatable = true
@@ -295,11 +322,13 @@ function Teleporter.add_entities(info, entities)
                 local y = math.floor(position.y)
                 local key = x .. "/" .. y
                 local type = entity.type
+                local effective_type = get_entity_type(entity)
                 if not info.tile_map or info.tile_map[key] then
-                    if rail_types[type] then
+                    if rail_types[effective_type] then
+                        has_rails = true
                         table.insert(rails, entity)
                         rotatable = false
-                    elseif belt_types[type] then
+                    elseif belt_types[effective_type] then
                         table.insert(belts, entity)
                     else
                         if not entity.rotatable then
@@ -315,6 +344,7 @@ function Teleporter.add_entities(info, entities)
 
     info.entities = entities_table
     info.rails = rails
+    info.has_rails = has_rails
     info.belts = belts
     info.entity_map = entity_map
     info.rotatable = rotatable
@@ -344,6 +374,7 @@ function Teleporter.remove_entities(info, entities)
 
     info.entities = nil
     info.rails = nil
+    info.has_rails = nil
     info.belts = nil
     info.entity_map = nil
 
@@ -411,7 +442,7 @@ function Teleporter.compute_center(info)
     y = math.floor(2 * y + 0.5) / 2
     local dx = math.floor(xmax - xmin + 0.5) % 2
     local dy = math.floor(ymax - ymin + 0.5) % 2
-    if #info.rails > 0 then
+    if info.has_rails then
         x = 2 * math.floor(x / 2)
         y = 2 * math.floor(y / 2)
     end
@@ -481,7 +512,7 @@ function Teleporter.update_position(info, player)
     dx = dx + info.move_x
     dy = dy + info.move_y
 
-    if #info.rails > 0 then
+    if info.has_rails then
         dx = 2 * math.floor(dx / 2)
         dy = 2 * math.floor(dy / 2)
     end
@@ -789,7 +820,8 @@ function Teleporter.destroy_belts(info, dx, dy)
     local rotation_offset = 2 * info.rotation
     for _, belt in pairs(info.belts) do
         if belt.valid then
-            local type = belt.type
+            local is_ghost = belt.type == "entity-ghost"
+            local type = get_entity_type(belt)
             local position = belt.position
             if rotation_offset ~= 0 then
                 position = Teleporter.rotate_point(info, position)
@@ -801,6 +833,12 @@ function Teleporter.destroy_belts(info, dx, dy)
                 direction = (belt.direction + rotation_offset) % 16,
                 force = belt.force
             }
+            if is_ghost then
+                belt_info.inner_name = belt.ghost_name
+                belt_info.quality = belt.quality
+                belt_info.tags = belt.tags
+                belt_info.player = belt.last_user
+            end
             table.insert(belt_infos, belt_info)
 
             ---@type EntityExtension
@@ -841,7 +879,7 @@ function Teleporter.destroy_belts(info, dx, dy)
                         ext[name] = cb[name]
                     end
                 end
-                if belt.prototype.loader_adjustable_belt_stack_size then
+                if get_entity_prototype(belt).loader_adjustable_belt_stack_size then
                     ext.loader_belt_stack_size_override = belt.loader_belt_stack_size_override
                 end
                 ext.loader_filter_mode = belt.loader_filter_mode
@@ -866,27 +904,29 @@ function Teleporter.destroy_belts(info, dx, dy)
             end
             ---@type ItemWithQualityCount[][]
             local lines
-            for line_index = 1, belt.get_max_transport_line_index() do
-                local transport_line = belt.get_transport_line(line_index)
-                if transport_line then
-                    local contents = transport_line.get_detailed_contents()
-                    if contents and table_size(contents) > 0 then
-                        if not lines then
-                            lines = {}
-                            ext.lines = lines
-                        end
-                        local line = {}
-                        lines[line_index] = line
-                        for _, detailedItem in pairs(contents) do
-                            local stack = detailedItem.stack
-                            table.insert(line, {
-                                name = stack.name,
-                                count = stack.count,
-                                quality = stack.quality,
-                                spoil_percent = stack.spoil_percent,
-                                health = stack.health,
-                                position = detailedItem.position
-                            })
+            if not is_ghost then
+                for line_index = 1, belt.get_max_transport_line_index() do
+                    local transport_line = belt.get_transport_line(line_index)
+                    if transport_line then
+                        local contents = transport_line.get_detailed_contents()
+                        if contents and table_size(contents) > 0 then
+                            if not lines then
+                                lines = {}
+                                ext.lines = lines
+                            end
+                            local line = {}
+                            lines[line_index] = line
+                            for _, detailedItem in pairs(contents) do
+                                local stack = detailedItem.stack
+                                table.insert(line, {
+                                    name = stack.name,
+                                    count = stack.count,
+                                    quality = stack.quality,
+                                    spoil_percent = stack.spoil_percent,
+                                    health = stack.health,
+                                    position = detailedItem.position
+                                })
+                            end
                         end
                     end
                 end
@@ -916,6 +956,12 @@ function Teleporter.teleport(info, dx, dy)
             direction = (rail.direction + rotation_offset) % 16,
             force = rail.force
         }
+        if rail.type == "entity-ghost" then
+            railInfo.inner_name = rail.ghost_name
+            railInfo.quality = rail.quality
+            railInfo.tags = rail.tags
+            railInfo.player = rail.last_user
+        end
         table.insert(rail_infos, railInfo)
         rail.destroy()
     end
@@ -926,7 +972,7 @@ function Teleporter.teleport(info, dx, dy)
     local entities = {}
 
     for _, entity in pairs(info.entities) do
-        if entity.valid and not rail_types[entity.type] then
+        if entity.valid and not rail_types[get_entity_type(entity)] then
             table.insert(entities, entity)
         end
     end
@@ -953,7 +999,7 @@ function Teleporter.teleport(info, dx, dy)
             local x = position.x + dx
             local y = position.y + dy
 
-            local proto = entity.prototype
+            local proto = get_entity_prototype(entity)
             local old_direction = entity.direction
             local direction = (old_direction + rotation_offset) % 16
 
@@ -1140,26 +1186,28 @@ function Teleporter.check_collision(info, dx, dy)
                 position = Teleporter.rotate_point(info, position)
             end
             position = { position.x + dx, position.y + dy }
-            if entity.name == "entity-ghost" then
-                return true
-            elseif not surface.can_place_entity {
-                    name = entity.name,
-                    force = entity.force,
-                    position = position,
-                    direction = (entity.direction + 2 * info.rotation) % 16
-                } then
+            local can_place_param = {
+                name = entity.name,
+                force = entity.force,
+                position = position,
+                direction = (entity.direction + 2 * info.rotation) % 16
+            }
+            if entity.type == "entity-ghost" then
+                can_place_param.inner_name = entity.ghost_name
+            end
+            if not surface.can_place_entity(can_place_param) then
                 local bb = entity.bounding_box
                 bb = {
                     { bb.left_top.x + dx,     bb.left_top.y + dy },
                     { bb.right_bottom.x + dx, bb.right_bottom.y + dy }
                 }
-                local collision_mask = entity.prototype.collision_mask
+                local collision_mask = get_entity_prototype(entity).collision_mask
                 local collidings = surface.find_entities_filtered { area = bb }
                 for _, colliding in pairs(collidings) do
                     if not collision_unrestricted_types[colliding.type] then
                         if colliding.unit_number and
                             not info.entity_map[colliding.unit_number] then
-                            local cmask = colliding.prototype.collision_mask
+                            local cmask = get_entity_prototype(colliding).collision_mask
                             for layer, value in pairs(collision_mask.layers) do
                                 if value and cmask.layers[layer] then
                                     failed = true
@@ -1171,7 +1219,7 @@ function Teleporter.check_collision(info, dx, dy)
                                         time_to_live = 120,
                                         filled = true
                                     }
-                                    game.print(colliding.prototype.localised_name)
+                                    game.print(get_entity_prototype(colliding).localised_name)
                                     break
                                 end
                             end
@@ -1195,7 +1243,7 @@ local function on_teleport(e)
     local dx = math.floor(position.x - info.start_pos.x) + info.move_x
     local dy = math.floor(position.y - info.start_pos.y) + info.move_y
     if dx == 0 and dy == 0 then return end
-    if #info.rails > 0 then
+    if info.has_rails then
         dx = 2 * math.floor(dx / 2)
         dy = 2 * math.floor(dy / 2)
     end
@@ -1288,7 +1336,7 @@ tools.on_event(defines.events.on_player_alt_selected_area,
 
 ---@param info Teleporter
 ---@return integer
-local function get_delta(info) return #info.rails > 0 and 2 or 1 end
+local function get_delta(info) return info.has_rails and 2 or 1 end
 
 ---@param player LuaPlayer
 ---@return Teleporter?
