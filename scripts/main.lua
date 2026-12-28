@@ -999,6 +999,7 @@ function Teleporter.teleport(info, dx, dy)
     end
 
     local event_entities = {}
+    local unrotated = {}
     for _, entity in pairs(entities) do
         if entity.valid then
             local position = entity.position
@@ -1038,8 +1039,20 @@ function Teleporter.teleport(info, dx, dy)
                 end
             end
 
-            if rotation_offset ~= 0 then entity.direction = direction end
             entity.teleport({ x, y }, nil, true)
+            if rotation_offset ~= 0 and entity.supports_direction then
+                entity.direction = direction
+                if entity.direction ~= direction and entity.direction == old_direction then
+                    table.insert(unrotated, {
+                        entity = entity,
+                        target_pos = { x, y },
+                        direction = direction,
+                        old_direction = old_direction
+                    })
+                elseif entity.position.x ~= x or entity.position.y ~= y then
+                    entity.teleport({ x, y }, nil, true)
+                end
+            end
             table.insert(event_entities, entity)
 
             local call = teleport_methods_by_name[entity.name]
@@ -1059,6 +1072,148 @@ function Teleporter.teleport(info, dx, dy)
                         old_pos = position,
                         old_direction = old_direction
                     })
+                end
+            end
+        end
+    end
+
+    if #unrotated > 0 then
+        local to_recreate = {}
+        for _, entry in pairs(unrotated) do
+            local entity = entry.entity
+            if entity.valid then
+                entity.direction = entry.direction
+                if entity.direction ~= entry.direction and entity.direction == entry.old_direction then
+                    local proto_name = entity.type == "entity-ghost" and entity.ghost_name or entity.name
+                    local temp_pos = info.surface.find_non_colliding_position(proto_name, entry.target_pos, 64, 1)
+                    if temp_pos then
+                        entity.teleport(temp_pos, nil, true)
+                        entity.direction = entry.direction
+                        entity.teleport(entry.target_pos, nil, true)
+                    end
+                    if entity.direction ~= entry.direction and entity.direction == entry.old_direction then
+                        local fluids
+                        local burner_info
+                        if entity.type ~= "entity-ghost" then
+                            local ok_fb, fb = pcall(function() return entity.fluidbox end)
+                            if ok_fb and fb and #fb > 0 then
+                                fluids = {}
+                                for i = 1, #fb do
+                                    fluids[i] = fb[i]
+                                end
+                            end
+                            local ok_burner, burner = pcall(function() return entity.burner end)
+                            if ok_burner and burner then
+                                burner_info = {
+                                    currently_burning = burner.currently_burning,
+                                    remaining_burning_fuel = burner.remaining_burning_fuel,
+                                    heat = burner.heat,
+                                    inventory = {}
+                                }
+                                local inv = burner.inventory
+                                if inv then
+                                    for i = 1, #inv do
+                                        local stack = inv[i]
+                                        if stack and stack.valid_for_read then
+                                            table.insert(burner_info.inventory, {
+                                                name = stack.name,
+                                                count = stack.count,
+                                                quality = stack.quality,
+                                                health = stack.health,
+                                                spoil_percent = stack.spoil_percent
+                                            })
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                        local create_param = {
+                            name = entity.name,
+                            position = entry.target_pos,
+                            direction = entry.direction,
+                            force = entity.force,
+                            quality = entity.quality,
+                            player = entity.last_user
+                        }
+                        if entity.type == "entity-ghost" then
+                            create_param.inner_name = entity.ghost_name
+                            create_param.tags = entity.tags
+                        end
+                        table.insert(to_recreate, {
+                            old_entity = entity,
+                            old_unit_number = entity.unit_number,
+                            create_param = create_param,
+                            health = entity.type ~= "entity-ghost" and entity.health or nil,
+                            fluids = fluids,
+                            burner = burner_info
+                        })
+                    end
+                end
+            end
+        end
+
+        if #to_recreate > 0 then
+            local unit_to_item = {}
+            for _, item in pairs(to_recreate) do
+                if item.old_unit_number then
+                    unit_to_item[item.old_unit_number] = item
+                end
+            end
+            for i, e in pairs(entities) do
+                if e.valid and e.unit_number and unit_to_item[e.unit_number] then
+                    unit_to_item[e.unit_number].entities_idx = i
+                end
+            end
+            for i, e in pairs(event_entities) do
+                if e.valid and e.unit_number and unit_to_item[e.unit_number] then
+                    unit_to_item[e.unit_number].event_idx = i
+                end
+            end
+            for i, e in pairs(info.entities) do
+                if e.valid and e.unit_number and unit_to_item[e.unit_number] then
+                    unit_to_item[e.unit_number].info_idx = i
+                end
+            end
+
+            for _, item in pairs(to_recreate) do
+                if item.old_unit_number then
+                    info.entity_map[item.old_unit_number] = nil
+                end
+                item.old_entity.destroy()
+            end
+
+            for _, item in pairs(to_recreate) do
+                local new_entity = info.surface.create_entity(item.create_param)
+                if new_entity then
+                    if item.health then
+                        new_entity.health = item.health
+                    end
+                    if item.fluids then
+                        for i, fluid in pairs(item.fluids) do
+                            if fluid then
+                                new_entity.fluidbox[i] = fluid
+                            end
+                        end
+                    end
+                    if item.burner and new_entity.burner then
+                        if item.burner.currently_burning then
+                            new_entity.burner.currently_burning = item.burner.currently_burning
+                            new_entity.burner.remaining_burning_fuel = item.burner.remaining_burning_fuel
+                        end
+                        new_entity.burner.heat = item.burner.heat
+                        local inv = new_entity.burner.inventory
+                        if inv then
+                            for _, stack in pairs(item.burner.inventory) do
+                                inv.insert(stack)
+                            end
+                        end
+                    end
+                    if new_entity.unit_number then
+                        info.entity_map[new_entity.unit_number] = new_entity
+                    end
+                    if item.entities_idx then entities[item.entities_idx] = new_entity end
+                    if item.event_idx then event_entities[item.event_idx] = new_entity end
+                    if item.info_idx then info.entities[item.info_idx] = new_entity end
                 end
             end
         end
